@@ -13,6 +13,7 @@ jobs:
         run: |
           apk add --no-cache git nodejs cdrkit zip make python3 py3-pillow py3-numpy
           apk add --no-cache font-dejavu || apk add --no-cache ttf-dejavu || true
+          apk add --no-cache font-inter || true
 
       - uses: actions/checkout@v4
 
@@ -67,6 +68,7 @@ jobs:
           static const float rowY[4] = {291.0f, 359.0f, 429.0f, 498.0f};
           static GSTEXTURE texFont;
           static GSTEXTURE texBg;
+          static GSTEXTURE texHead;
           static float K = 1.0f, OY = 0.0f;
           static float UKm = 0.62f;
           static u32 g_held = 0;
@@ -351,10 +353,21 @@ jobs:
                       X(320.0f + ls / 2.0f), Y(y1), 256.0f, v1, 3, rgba(128, 128, 128, 1.0f));
               }
 
-              cline(gs, cy + 162.0f, 0.75f, 225, 235, 230, "Dos mesmos criadores de Five Nights at Dukes,");
-              cline(gs, cy + 177.0f, 0.75f, 225, 235, 230, "Thiago's Literally Rave Escape apresentam:");
-              cline(gs, cy + 204.0f, 1.5f, 110, 255, 170, "Ice Games");
-              cline(gs, cy + 244.0f, 0.95f, 240, 248, 244, "DANILO GRANDES ROUBOS DE AUTOMÓVEIS");
+              if (CREDIDX >= 0) {
+                  /* bloco "Dos mesmos criadores / Ice Games / titulo" recortado da SUA imagem */
+                  float hw = 209.5f, hh = 101.4f, ht = cy + 158.0f;
+                  float hy0 = ht < 0.0f ? 0.0f : ht, hy1 = ht + hh > 356.0f ? 356.0f : ht + hh;
+                  if (hy1 > hy0) {
+                      float hv0 = (hy0 - ht) / hh * HEADH, hv1 = (hy1 - ht) / hh * HEADH;
+                      gsKit_prim_sprite_texture(gs, &texHead, X(320.0f - hw / 2.0f), Y(hy0), 0.0f, hv0,
+                          X(320.0f + hw / 2.0f), Y(hy1), (float)HEADW, hv1, 3, rgba(128, 128, 128, 1.0f));
+                  }
+              } else {
+                  cline(gs, cy + 162.0f, 0.75f, 225, 235, 230, "Dos mesmos criadores de Five Nights at Dukes,");
+                  cline(gs, cy + 177.0f, 0.75f, 225, 235, 230, "Thiago's Literally Rave Escape apresentam:");
+                  cline(gs, cy + 204.0f, 1.5f, 110, 255, 170, "Ice Games");
+                  cline(gs, cy + 244.0f, 0.95f, 240, 248, 244, "DANILO GRANDES ROUBOS DE AUTOMÓVEIS");
+              }
 
               /* so desenha os nomes visiveis (1.000 no total) */
               int i0 = (int)((-24.0f - (cy + CRED_E0)) / CRED_GAP);
@@ -472,6 +485,9 @@ jobs:
               load_tex(gs, &texSm, logos_raw, 120, 120);
               load_tex(gs, &texBg, bg_raw, 640, 360);
               load_tex(gs, &texFont, font_raw, FONT_TW, FONT_TH);
+              #if CREDIDX >= 0
+              load_tex(gs, &texHead, head_raw, HEADW, HEADH);
+              #endif
 
               curImg = 0;
 
@@ -819,7 +835,33 @@ jobs:
 
           # --- FUNDO DOS CREDITOS (opcional: arquivo com "cred" no nome) ---
           if cred_f:
-              cb = np.array(Image.open(cred_f).convert('RGB').resize((1344, 756), Image.LANCZOS)).astype(float)
+              ci = Image.open(cred_f).convert('RGB')
+              # corta as barras pretas das laterais/topo/base (print de celular)
+              cm = np.array(ci.convert('L')).astype(float).mean(axis=0)
+              xs = np.where(cm > 14)[0]
+              if len(xs) > 10:
+                  ci = ci.crop((int(xs[0]), 0, int(xs[-1]) + 1, ci.size[1]))
+              rm = np.array(ci.convert('L')).astype(float).mean(axis=1)
+              ys = np.where(rm > 14)[0]
+              if len(ys) > 10:
+                  ci = ci.crop((0, int(ys[0]), ci.size[0], int(ys[-1]) + 1))
+              orig = np.array(ci.resize((1344, 756), Image.LANCZOS)).astype(float)
+              cb = orig.copy()
+              # apaga logo, textos e nomes do fundo (coluna central)
+              fill(cb, 450, 900, 12, 506, 300)
+              fill(cb, 450, 812, 506, 754, 300)
+              # o bloco "Dos mesmos criadores / Ice Games / titulo" vira sprite com a SUA fonte
+              hx0, hx1, hy0, hy1 = 450, 890, 296, 509
+              so = orig[hy0:hy1, hx0:hx1]
+              sb = cb[hy0:hy1, hx0:hx1]
+              al = np.clip(((so - sb) / (255.0 - sb + 1.0)).max(axis=2), 0, 1)
+              al = np.clip((al - 0.06) / 0.94, 0, 1)
+              a3 = al[..., None]
+              colr = np.where(a3 > 0.04, (so - sb * (1 - a3)) / np.maximum(a3, 0.04), 215.0)
+              hd = np.dstack([np.clip(colr, 0, 255), al * 255]).astype(np.uint8)
+              hi = Image.fromarray(hd, 'RGBA').resize((224, 108), Image.LANCZOS)
+              hi.save('head_preview.png')
+              to_raw(hi, 'head.raw')
               cim = finish(cb)
               cim.save('cred_preview.png')
               to_raw(cim, 'cred.raw')
@@ -832,8 +874,13 @@ jobs:
               H.append('extern unsigned char cred_raw[];')
               names.append('cred_raw')
               H.append('#define CREDIDX %d' % (N + 1))
+              H.append('extern unsigned char head_raw[];')
+              H.append('#define HEADW 224')
+              H.append('#define HEADH 108')
           else:
               H.append('#define CREDIDX -1')
+              H.append('#define HEADW 8')
+              H.append('#define HEADH 8')
           H.append('static unsigned char *IMGS[%d]={%s};' % (len(names), ','.join(names)))
           cr, cn, cl = [], [], []
           for lay, rows in SPEC[:N]:
@@ -851,12 +898,19 @@ jobs:
 
           # --- FONTE (atlas) ---
           fp = None
-          for pat in ['/usr/share/fonts/**/DejaVuSansCondensed-Bold.ttf', '/usr/share/fonts/**/DejaVuSans-Bold.ttf', '/usr/share/fonts/**/*.ttf']:
+          for pat in ['/usr/share/fonts/**/Inter-SemiBold*.ttf', '/usr/share/fonts/**/Inter-Medium*.ttf', '/usr/share/fonts/**/Inter*.ttf', '/usr/share/fonts/**/DejaVuSansCondensed-Bold.ttf', '/usr/share/fonts/**/DejaVuSans-Bold.ttf', '/usr/share/fonts/**/*.ttf']:
               g = glob.glob(pat, recursive=True)
               if g:
                   fp = g[0]; break
           print('fonte:', fp)
-          font = ImageFont.truetype(fp, 16)
+          font = ImageFont.truetype(fp, 15)
+          try:
+              for nm_ in font.get_variation_names():
+                  if 'semibold' in nm_.decode().lower().replace(' ', ''):
+                      font.set_variation_by_name(nm_)
+                      break
+          except Exception:
+              pass
           chars = [chr(c) for c in range(32, 127)] + list('ÁÀÂÃÉÊÍÓÔÕÚÇáàâãéêíóôõúçº·—…')
           CW, CH, COLS = 16, 24, 16
           rows = (len(chars) + COLS - 1) // COLS
@@ -887,6 +941,7 @@ jobs:
           $PS2SDK/bin/bin2c font.raw src/font.c font_raw
           for f in cfg*.raw; do n=${f%.raw}; $PS2SDK/bin/bin2c $f src/$n.c ${n}_raw; done
           if [ -f cred.raw ]; then $PS2SDK/bin/bin2c cred.raw src/cfg_cred.c cred_raw; fi
+          if [ -f head.raw ]; then $PS2SDK/bin/bin2c head.raw src/cfg_head.c head_raw; fi
 
       - name: Compilar
         run: make
