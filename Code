@@ -1,0 +1,104 @@
+name: Build PS2 ISO
+
+on:
+  push:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    container: ps2dev/ps2dev:latest
+    steps:
+      - name: Dependencias
+        run: apk add --no-cache git nodejs cdrkit zip make python3 py3-pillow
+
+      - uses: actions/checkout@v4
+
+      - name: Criar codigo do jogo
+        run: |
+          mkdir -p src
+          cat > Makefile <<'EOF'
+          EE_BIN = danilo.elf
+          EE_OBJS = src/main.o src/logo.o
+          EE_LIBS = -lgskit -ldmakit -lc -lkernel
+
+          all: $(EE_BIN)
+
+          include $(PS2SDK)/samples/Makefile.pref
+          include $(PS2SDK)/samples/Makefile.eeglobal
+          EOF
+          cat > src/main.c <<'EOF'
+          #include <kernel.h>
+          #include <gsKit.h>
+          #include <dmaKit.h>
+          #include <gsToolkit.h>
+
+          extern unsigned char logo_raw[];
+          #define TEX_SIZE 512
+
+          int main(void)
+          {
+              GSGLOBAL *gs = gsKit_init_global();
+              GSTEXTURE tex;
+              gs->PSM = GS_PSM_CT24;
+              gs->ZBuffering = GS_SETTING_OFF;
+              gs->DoubleBuffering = GS_SETTING_ON;
+              gs->PrimAlphaEnable = GS_SETTING_OFF;
+              dmaKit_init(D_CTRL_RELE_OFF, D_CTRL_MFD_OFF, D_CTRL_STD_OFF, D_CTRL_RCYC_8, 1 << DMA_CHANNEL_GIF);
+              dmaKit_chan_init(DMA_CHANNEL_GIF);
+              gsKit_init_screen(gs);
+              gsKit_mode_switch(gs, GS_PERSISTENT);
+              tex.Width = TEX_SIZE;
+              tex.Height = TEX_SIZE;
+              tex.PSM = GS_PSM_CT32;
+              tex.Mem = (u32 *)logo_raw;
+              tex.Filter = GS_FILTER_LINEAR;
+              tex.Vram = gsKit_vram_alloc(gs, gsKit_texture_size(TEX_SIZE, TEX_SIZE, GS_PSM_CT32), GSKIT_ALLOC_USERBUFFER);
+              gsKit_texture_upload(gs, &tex);
+              u64 bg = GS_SETREG_RGBAQ(19, 19, 31, 0x80, 0x00);
+              u64 col = GS_SETREG_RGBAQ(0x80, 0x80, 0x80, 0x80, 0x00);
+              for (;;) {
+                  float w = (float)gs->Width;
+                  float h = (float)gs->Height;
+                  float side = (w < h) ? w : h;
+                  float x1 = (w - side) / 2.0f;
+                  float y1 = (h - side) / 2.0f;
+                  gsKit_clear(gs, bg);
+                  gsKit_prim_sprite_texture(gs, &tex, x1, y1, 0.0f, 0.0f,
+                      x1 + side, y1 + side, (float)TEX_SIZE, (float)TEX_SIZE, 1, col);
+                  gsKit_queue_exec(gs);
+                  gsKit_sync_flip(gs);
+              }
+              return 0;
+          }
+          EOF
+
+      - name: Preparar imagem
+        run: |
+          python3 - <<'PY'
+          import glob
+          from PIL import Image
+          files = sorted(glob.glob('*.jpg') + glob.glob('*.jpeg') + glob.glob('*.png') + glob.glob('*.JPG'))
+          im = Image.open(files[0]).convert('RGB').resize((512, 512))
+          raw = bytearray()
+          for r, g, b in im.getdata():
+              raw += bytes((r, g, b, 0x80))
+          open('logo.raw', 'wb').write(raw)
+          PY
+          $PS2SDK/bin/bin2c logo.raw src/logo.c logo_raw
+
+      - name: Compilar
+        run: make
+
+      - name: Montar ISO com 2 arquivos
+        run: |
+          mkdir -p build_iso out
+          printf 'BOOT2 = cdrom0:\\SLUS_999.99;1\r\nVER = 1.00\r\nVMODE = NTSC\r\n' > build_iso/SYSTEM.CNF
+          cp danilo.elf build_iso/SLUS_999.99
+          mkisofs -iso-level 1 -no-pad -V DANILO_GTA -o out/DANILO_GRANDE_ROUBO_DE_AUTOMOVEIS.iso build_iso
+          cd out && zip DANILO_GRANDE_ROUBO_DE_AUTOMOVEIS.zip DANILO_GRANDE_ROUBO_DE_AUTOMOVEIS.iso
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: DANILO_GRANDE_ROUBO_DE_AUTOMOVEIS
+          path: out/*
