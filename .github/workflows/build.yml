@@ -22,6 +22,7 @@ jobs:
           cat > Makefile <<'EOF'
           EE_BIN = danilo.elf
           EE_OBJS = src/main.o src/logo.o src/logos.o src/bg.o src/font.o
+          EE_OBJS += $(patsubst %.c,%.o,$(wildcard src/cfg*.c))
           EE_LIBS = -L$(PS2DEV)/gsKit/lib -lgskit -ldmakit -lpacket -lpad -lc -lkernel
 
           all: $(EE_BIN)
@@ -59,6 +60,7 @@ jobs:
           static char padBuf[256] __attribute__((aligned(64)));
           static const float rowY[4] = {291.0f, 359.0f, 429.0f, 498.0f};
           static GSTEXTURE texFont;
+          static GSTEXTURE texBg;
           static float K = 1.0f, OY = 0.0f;
           #define X(v) ((v) * K)
           #define Y(v) (OY + (v) * K)
@@ -153,111 +155,20 @@ jobs:
               }
           }
 
-          /* ---------- configuracoes ---------- */
-          typedef struct { const char *n; int t, v, d, m; const char *o, *h; } Opt;
-          #define SL(n,v,h)   {n, 0, v, v, 10, "", h}
-          #define TG(n,v,h)   {n, 1, v, v, 1, "", h}
-          #define SE(n,v,o,h) {n, 2, v, v, 0, o, h}
-          #define NN(a) ((int)(sizeof(a) / sizeof((a)[0])))
+          /* ---------- configuracoes: usa as imagens do usuario ---------- */
+          typedef struct { short y; char k, v, d, m; const char *n, *o; } Row;
+          #include "cfg_data.h"
+          static int curImg = 0;
+          static int rowSel[8];
 
-          static Opt T0[] = {
-              SE("Prévia dos controles", 0, "A pé|Mirando|Corpo a corpo|Veículos|Aeronaves|Bicicleta", "Escolha a situação para ver os botões."),
-              TG("Vibração do Controle", 1, "Liga ou desliga a vibração do controle."),
-              TG("Layout Canhoto", 0, "Troca as funções dos dois analógicos."),
-          };
-          static Opt T1[] = {
-              SL("Sensibilidade de Visão Horizontal", 5, "Velocidade da câmera horizontal ao olhar ao redor."),
-              SL("Sensibilidade de Visão Vertical", 5, "Velocidade da câmera vertical ao olhar ao redor."),
-              SL("Sensibilidade de Mira Horizontal", 5, "Velocidade horizontal ao mirar."),
-              SL("Sensibilidade de Mira Vertical", 5, "Velocidade vertical ao mirar."),
-              SL("Aceleração de Visão", 5, "Quanto a câmera acelera ao empurrar o analógico."),
-              SL("Aceleração de Mira", 5, "Quanto a mira acelera ao empurrar o analógico."),
-              SE("Curva de Resposta de Mira", 0, "Padrão|Linear|Dinâmica|Acentuada", "Formato da curva de resposta do analógico."),
-              SL("Zona Morta do Analógico", 2, "Ignora pequenos movimentos do analógico."),
-              TG("Inverter Visão Vertical", 0, "Inverte o eixo vertical da câmera."),
-              TG("Inverter Mira Vertical", 0, "Inverte o eixo vertical da mira."),
-          };
-          static Opt T2[] = {
-              SE("Mira Travada", 0, "Travamento|Mira Livre|Híbrida", "Mirar sempre tentará travar a mira no alvo mais próximo."),
-              SL("Força da Assistência de Mira", 4, "Intensidade da ajuda para mirar."),
-              SL("Tempo de Travar Mira", 4, "Tempo para travar a mira em um alvo."),
-              TG("Alternar Alvo Travado", 0, "Permite trocar o alvo travado."),
-              TG("Assistência de Tiro", 1, "Ajuda a acertar os tiros."),
-              TG("Assistência ao Atirar do Veículo", 1, "Ajuda a mirar enquanto dirige."),
-              TG("Saque Rápido", 1, "Saca a arma rapidamente."),
-              SE("Seleção de Cobertura", 0, "Câmera e Movimento|Somente Câmera", "Como a cobertura é escolhida."),
-              SE("Coldre no Veículo", 0, "Automático|Manual", "Guardar a arma ao entrar em veículos."),
-              SE("Dificuldade", 1, "Fácil|Normal|Difícil", "Dificuldade geral do jogo."),
-          };
-          static Opt T3[] = {
-              SL("Brilho", 5, "Ajusta o brilho da tela. Funciona agora."),
-              SL("Zona Segura", 0, "Margem de segurança para TVs antigas."),
-              SL("Efeitos de Status do Jogador", 5, "Intensidade dos efeitos de status."),
-              SL("Efeitos de Impacto", 5, "Intensidade dos efeitos nas bordas, como sangue e projéteis."),
-              SL("Efeitos de Percepção", 5, "Intensidade dos efeitos de percepção."),
-              SL("Força do Desfoque de Movimento", 3, "Intensidade do desfoque ao se mover."),
-              TG("Desmembramento", 1, "Liga ou desliga o desmembramento."),
-              TG("Sangue", 1, "Liga ou desliga o sangue."),
-          };
-          static Opt T4[] = {
-              TG("Mostrar Minimapa", 1, "Exibe o minimapa no canto da tela."),
-              SE("Tamanho do Minimapa", 1, "Pequeno|Médio|Grande", "Tamanho do minimapa."),
-              TG("Mostrar HUD", 1, "Exibe a interface durante o jogo."),
-              SE("Tamanho do HUD", 1, "Pequeno|Médio|Grande", "Tamanho dos elementos da interface."),
-              TG("Marcadores de Missão", 1, "Mostra marcadores de objetivo."),
-              TG("Dicas na Tela", 1, "Mostra dicas durante o jogo."),
-              TG("Indicador de Dano", 1, "Mostra de onde veio o dano."),
-              SE("Unidades", 0, "Métrico|Imperial", "Sistema de unidades."),
-          };
-          static Opt T5[] = {
-              SE("Altura (A Pé)", 2, "Baixa|Média|Alta", "A altura da câmera enquanto estiver a pé."),
-              SL("Velocidade de Seguimento Horizontal", 10, "Velocidade horizontal da câmera a pé."),
-              SL("Velocidade de Seguimento Vertical", 10, "Velocidade vertical da câmera a pé."),
-              SE("Altura (Todos os Veículos)", 2, "Baixa|Média|Alta", "A altura da câmera nos veículos."),
-              SL("Seguimento Horizontal (Motorista)", 10, "Velocidade horizontal ao dirigir."),
-              SL("Seguimento Vertical (Motorista)", 10, "Velocidade vertical ao dirigir."),
-              SL("Atraso de Seguimento (Motorista)", 0, "Atraso da câmera ao dirigir."),
-              TG("Balanço da Câmera", 1, "Movimento leve da câmera ao correr."),
-              SE("Campo de Visão", 0, "Padrão|Amplo|Máximo", "Abertura do campo de visão."),
-          };
-          static Opt T6[] = {
-              TG("Áudio Mono", 0, "Mistura o áudio em um único canal."),
-              TG("Redução de Zumbido", 0, "Reduz zumbidos agudos."),
-              TG("Alto-falante do Controle", 0, "Toca sons no controle."),
-              SE("Voz do GPS", 3, "Padrão|Feminina|Masculina|Desligado", "Escolha o tipo de áudio das direções de GPS ao dirigir."),
-              TG("Silenciar Música Licenciada", 1, "Silencia músicas licenciadas."),
-              SE("Rádio do Veículo", 0, "Padrão|Aleatório|Desligado", "Comportamento do rádio nos veículos."),
-              SL("Volume Principal", 10, "Volume geral do jogo."),
-              SL("Volume da Música", 7, "Volume da trilha sonora."),
-              SL("Volume dos Efeitos", 8, "Volume dos efeitos sonoros."),
-              SL("Volume das Vozes", 8, "Volume dos diálogos."),
-          };
-          static Opt T7[] = {
-              SE("Modo Daltonismo", 0, "Desligado|Protanopia|Deuteranopia|Tritanopia", "Ajusta as cores para diferentes tipos de daltonismo."),
-              TG("Leitor de Tela", 0, "Lê os menus em voz alta."),
-              TG("Converter Voz em Texto", 0, "Transcreve a voz em texto."),
-              TG("Converter Texto em Voz", 0, "Lê o texto em voz alta."),
-              SE("Fundo das Legendas", 0, "Desligado|Sombra|Caixa", "Estilo do fundo das legendas."),
-              SL("Opacidade do Fundo das Legendas", 5, "Opacidade do fundo das legendas."),
-              SE("Tamanho das Legendas", 0, "Padrão|Grande|Enorme", "Tamanho das legendas."),
-              TG("Toque Único para Comandos Repetidos", 1, "Um toque no lugar de apertar várias vezes."),
-              TG("Manter Pressionado Alternável", 0, "Alterna em vez de segurar o botão."),
-          };
-          static Opt *TAB[8] = {T0, T1, T2, T3, T4, T5, T6, T7};
-          static const int TN[8] = {NN(T0), NN(T1), NN(T2), NN(T3), NN(T4), NN(T5), NN(T6), NN(T7)};
-          static const char *TABN[8] = {"ESQUEMA", "CONTROLE", "JOGABILIDADE", "EXIBIÇÃO", "INTERFACE", "CÂMERA", "ÁUDIO", "ACESSIBILIDADE"};
-          static int rowSel[8], rowOff[8];
-          #define BRIGHT (T3[0].v)
-
-          static const char *MAPS[6][16] = {
-              {"L1|Coldre", "L2|Mirar / Interagir", "R1|Cobertura", "R2|Atirar", "Triângulo|Interagir", "Quadrado|Corpo a corpo",
-               "Círculo|Agachar", "X|Pular / Escalar", "L3|Correr", "R3|Olhar para trás", "L|Mover", "R|Olhar", "Select|Mapa", "Start|Pausa", 0},
-              {"L2|Mirar", "R2|Atirar", "R1|Trocar de ombro", "L1|Coldre", "Quadrado|Recarregar", "Círculo|Cobertura", "X|Pular", "L3|Correr", "R|Mira fina", 0},
-              {"Quadrado|Atacar", "Triângulo|Agarrar", "Círculo|Esquivar", "X|Pular", "R1|Bloquear", "L3|Correr", "L|Mover", "R|Olhar", 0},
-              {"R2|Acelerar", "L2|Frear / Ré", "X|Freio de mão", "Quadrado|Buzina", "Triângulo|Sair", "Círculo|Câmera", "R1|Nitro", "L1|Rádio", "L|Direção", 0},
-              {"R2|Acelerar", "L2|Reduzir", "L|Inclinar", "R|Câmera", "Quadrado|Trem de pouso", "Triângulo|Sair", "X|Disparar", 0},
-              {"R2|Pedalar", "L2|Frear", "X|Empinar", "Quadrado|Buzina", "Triângulo|Descer", "L|Direção", "R|Câmera", 0},
-          };
+          static void use_img(GSGLOBAL *gs, GSTEXTURE *t, int i)
+          {
+              if (i == curImg) return;
+              curImg = i;
+              memcpy(t->Mem, IMGS[i], 640 * 360 * 4);
+              FlushCache(0);
+              gsKit_texture_upload(gs, t);
+          }
 
           static void fade_v(GSGLOBAL *gs, float y1, float y2, int a1, int a2)
           {
@@ -281,7 +192,6 @@ jobs:
               fade_v(gs, OY, OY + 18.0f * K, 128, 0);
               fade_v(gs, OY + 342.0f * K, OY + 360.0f * K, 0, 128);
           }
-
           static void opt_name(const char *o, int n, char *out)
           {
               int i = 0;
@@ -295,84 +205,74 @@ jobs:
               *o++ = '0' + v % 10;
               return o;
           }
+          static void st(GSGLOBAL *gs, float x, float yc, float sc, int r, int g, int b, const char *s, int right)
+          {
+              if (right) x -= text_w(s, sc);
+              text(gs, x, yc - 14.0f * sc, sc, r, g, b, 1.0f, s);
+          }
 
           static void draw_cfg(GSGLOBAL *gs, int tab)
           {
-              Opt *O = TAB[tab];
-              int n = TN[tab], row = rowSel[tab], off = rowOff[tab];
+              float W = (float)gs->Width, H = (float)gs->Height;
+              float s = (W / MW < H / MH) ? W / MW : H / MH;
+              float ox = (W - MW * s) / 2.0f, oy = (H - MH * s) / 2.0f;
+              #define PX(v) (ox + (v) * s)
+              #define PY(v) (oy + (v) * s)
+              Row *R = CFG[tab];
+              int n = CFGN[tab];
+              const short *L = LAY[tab];
               char buf[96], nm[48];
-              bg_grad(gs);
-              vt(gs, 24, 8, 1.3f, 240, 248, 244, "CONFIGURAÇÕES");
 
-              float tx = 24;
-              for (int i = 0; i < 8; i++) {
-                  float w = text_w(TABN[i], 0.72f) + 12;
-                  if (i == tab) { vr(gs, tx, 46, tx + w, 66, 226, 242, 236, 1.0f); vt(gs, tx + 6, 48, 0.72f, 8, 40, 32, TABN[i]); }
-                  else { vr(gs, tx, 46, tx + w, 66, 20, 78, 66, 0.8f); vt(gs, tx + 6, 48, 0.72f, 190, 215, 205, TABN[i]); }
-                  tx += w + 3;
-              }
+              blend_normal(gs);
+              gsKit_prim_sprite_texture(gs, &texBg, ox, oy, 0.0f, 0.0f, ox + MW * s, oy + MH * s, 640.0f, 360.0f, 1, rgba(128, 128, 128, 1.0f));
 
-              for (int i = 0; i < 7 && off + i < n; i++) {
-                  Opt *o = &O[off + i];
-                  float y = 84.0f + i * 30.0f;
-                  int sel = (off + i == row);
+              for (int i = 0; i < n; i++) {
+                  Row *r = &R[i];
+                  float y = (float)r->y;
+                  int sel = (i == rowSel[tab]), c = sel ? 255 : 225;
                   if (sel) {
                       blend_add(gs);
-                      vr(gs, 24, y, 404, y + 28, 255, 255, 255, 0.20f);
+                      gsKit_prim_sprite(gs, PX(67), PY(y - 22), PX(L[7]), PY(y + 22), 2, rgba(255, 255, 255, 0.20f));
                       blend_normal(gs);
-                      vr(gs, 24, y + 4, 27, y + 24, 80, 240, 134, 1.0f);
+                      gsKit_prim_sprite(gs, PX(67), PY(y - 16), PX(70), PY(y + 16), 2, rgba(80, 240, 134, 1.0f));
                   }
-                  vr(gs, 24, y + 29, 404, y + 30, 255, 255, 255, 0.12f);
-                  int c = sel ? 255 : 205;
-                  vt(gs, 34, y + 4, 0.95f, c, c, c, o->n);
-                  if (o->t == 0) {
-                      float fw = 80.0f * o->v / o->m;
-                      vr(gs, 262, y + 11, 342, y + 17, 62, 92, 86, 1.0f);
-                      vr(gs, 262, y + 11, 262 + fw, y + 17, 98, 232, 166, 1.0f);
-                      vr(gs, 261 + fw, y + 8, 263 + fw, y + 20, 255, 255, 255, 1.0f);
-                      char *e = num(buf, o->v); *e = 0;
-                      vtr(gs, 396, y + 4, 0.95f, c, c, c, buf);
-                  } else if (o->t == 1) {
-                      vtr(gs, 344, y + 4, 0.95f, c, c, c, o->v ? "Ligado" : "Desligado");
-                      vr(gs, 352, y + 7, 388, y + 21, o->v ? 98 : 105, o->v ? 232 : 120, o->v ? 166 : 115, 1.0f);
-                      vr(gs, o->v ? 372.0f : 354.0f, y + 9, o->v ? 386.0f : 368.0f, y + 19, 255, 255, 255, 1.0f);
-                  } else {
-                      opt_name(o->o, o->v, nm);
+                  if (r->k == 'S' || r->k == 'B') {
+                      float fw = (L[1] - L[0]) * (float)r->v / (float)r->m;
+                      gsKit_prim_sprite(gs, PX(L[0]), PY(y - 5), PX(L[1]), PY(y + 5), 3, rgba(62, 92, 86, 1.0f));
+                      gsKit_prim_sprite(gs, PX(L[0]), PY(y - 5), PX(L[0] + fw), PY(y + 5), 3, rgba(98, 232, 166, 1.0f));
+                      gsKit_prim_sprite(gs, PX(L[0] + fw - 2), PY(y - 11), PX(L[0] + fw + 2), PY(y + 11), 4, rgba(255, 255, 255, 1.0f));
+                      char *e = num(buf, r->v); *e = 0;
+                      st(gs, PX(L[2]), PY(y), 0.8f, c, c, c, buf, 1);
+                  } else if (r->k == 'T') {
+                      st(gs, PX(L[3]), PY(y), 0.8f, c, c, c, r->v ? "Ligado" : "Desligado", 1);
+                      gsKit_prim_sprite(gs, PX(L[4]), PY(y - 12), PX(L[5]), PY(y + 12), 3,
+                          r->v ? rgba(98, 232, 166, 1.0f) : rgba(105, 120, 115, 1.0f));
+                      float kx = r->v ? (float)(L[5] - 22) : (float)(L[4] + 4);
+                      gsKit_prim_sprite(gs, PX(kx), PY(y - 8), PX(kx + 18), PY(y + 8), 4, rgba(255, 255, 255, 1.0f));
+                  } else if (r->k == 'C') {
+                      opt_name(r->o, r->v, nm);
                       char *e = buf;
                       strcpy(e, nm); e += strlen(nm);
                       *e++ = ' '; *e++ = ' ';
-                      e = num(e, o->v + 1); *e++ = '/'; e = num(e, o->m + 1);
+                      e = num(e, r->v + 1); strcpy(e, " / "); e += 3; e = num(e, r->m + 1);
                       strcpy(e, "  <  >");
-                      vtr(gs, 396, y + 4, 0.95f, c, c, c, buf);
+                      st(gs, PX(L[6]), PY(y), 0.8f, c, c, c, buf, 1);
+                  } else if (r->k == 'R') {
+                      gsKit_prim_sprite(gs, PX(354), PY(y - 12), PX(378), PY(y + 12), 3, rgba(90, 130, 120, 1.0f));
+                      gsKit_prim_sprite(gs, PX(357), PY(y - 9), PX(375), PY(y + 9), 3, rgba(8, 40, 32, 1.0f));
+                      if (r->v) gsKit_prim_sprite(gs, PX(360), PY(y - 6), PX(372), PY(y + 6), 4, rgba(98, 232, 166, 1.0f));
                   }
               }
-              if (n > 7) {
-                  vr(gs, 408, 84, 410, 294, 255, 255, 255, 0.12f);
-                  vr(gs, 408, 84.0f + 210.0f * off / n, 410, 84.0f + 210.0f * (off + 7) / n, 98, 232, 166, 1.0f);
+              if (n > 0 && L[8]) {
+                  Row *r = &R[rowSel[tab]];
+                  st(gs, PX(L[8]), PY(168), 1.0f, 240, 248, 244, r->n, 0);
+                  gsKit_prim_sprite(gs, PX(L[8]), PY(188), PX(1280), PY(190), 3, rgba(98, 232, 166, 0.6f));
+                  st(gs, PX(L[8]), PY(222), 0.75f, 170, 195, 185, "Esquerda/Direita altera o valor.", 0);
               }
-
-              /* painel direito */
-              if (tab == 0) {
-                  int cat = O[0].v;
-                  opt_name(O[0].o, cat, nm);
-                  vt(gs, 424, 84, 1.15f, 240, 248, 244, nm);
-                  vr(gs, 424, 108, 620, 109, 98, 232, 166, 0.6f);
-                  for (int l = 0; MAPS[cat][l]; l++) {
-                      char a[24]; const char *s = MAPS[cat][l]; int i = 0;
-                      while (*s && *s != '|') a[i++] = *s++;
-                      a[i] = 0; if (*s) s++;
-                      vt(gs, 424, 114.0f + l * 15.0f, 0.78f, 98, 232, 166, a);
-                      vt(gs, 492, 114.0f + l * 15.0f, 0.78f, 225, 235, 230, s);
-                  }
-              } else {
-                  vt(gs, 424, 84, 1.0f, 240, 248, 244, O[row].n);
-                  vr(gs, 424, 108, 620, 109, 98, 232, 166, 0.6f);
-                  wrap(gs, O[row].h, 424, 116, 190, 18, 0.9f);
+              if (n > 0) {
+                  char *e = num(buf, rowSel[tab] + 1); strcpy(e, " / "); e += 3; e = num(e, n); *e = 0;
+                  st(gs, PX(67), PY(L[9]), 0.8f, 98, 232, 166, buf, 0);
               }
-
-              char *e = num(buf, row + 1); *e++ = ' '; *e++ = '/'; *e++ = ' '; e = num(e, n); *e = 0;
-              vt(gs, 24, 304, 0.85f, 98, 232, 166, buf);
-              vt(gs, 24, 336, 0.7f, 180, 205, 195, "L1/R1 Aba    Esq/Dir Alterar    Quadrado Padrão    Triângulo Tudo    Círculo Voltar");
               bars(gs);
           }
 
@@ -394,26 +294,27 @@ jobs:
 
           static void cfg_input(u32 p, int *tab, int *scr)
           {
-              if (p & PAD_L1) *tab = (*tab + 7) % 8;
-              if (p & PAD_R1) *tab = (*tab + 1) % 8;
-              int t = *tab, n = TN[t];
-              if ((p & PAD_DOWN) && rowSel[t] < n - 1) rowSel[t]++;
-              if ((p & PAD_UP) && rowSel[t] > 0) rowSel[t]--;
-              if (rowSel[t] < rowOff[t]) rowOff[t] = rowSel[t];
-              if (rowSel[t] >= rowOff[t] + 7) rowOff[t] = rowSel[t] - 6;
-              Opt *o = &TAB[t][rowSel[t]];
-              int dv = 0;
-              if (p & PAD_LEFT) dv = -1;
-              if (p & PAD_RIGHT) dv = 1;
-              if ((p & PAD_CROSS) && o->t != 0) dv = 1;
-              if (dv) {
-                  if (o->t == 1) o->v = !o->v;
-                  else if (o->t == 0) o->v = (int)clampf((float)(o->v + dv), 0.0f, (float)o->m);
-                  else o->v = (o->v + dv + o->m + 1) % (o->m + 1);
+              if (p & PAD_L1) *tab = (*tab + NCFG - 1) % NCFG;
+              if (p & PAD_R1) *tab = (*tab + 1) % NCFG;
+              int t = *tab, n = CFGN[t];
+              if (n > 0) {
+                  if ((p & PAD_DOWN) && rowSel[t] < n - 1) rowSel[t]++;
+                  if ((p & PAD_UP) && rowSel[t] > 0) rowSel[t]--;
+                  Row *r = &CFG[t][rowSel[t]];
+                  int dv = 0;
+                  if (p & PAD_LEFT) dv = -1;
+                  if (p & PAD_RIGHT) dv = 1;
+                  if ((p & PAD_CROSS) && r->k != 'S' && r->k != 'B') dv = 1;
+                  if (dv) {
+                      if (r->k == 'T') r->v = !r->v;
+                      else if (r->k == 'S' || r->k == 'B') { int v = r->v + dv; r->v = v < 0 ? 0 : (v > r->m ? r->m : v); }
+                      else if (r->k == 'C') r->v = (r->v + dv + r->m + 1) % (r->m + 1);
+                      else if (r->k == 'R') { for (int i = 0; i < n; i++) if (CFG[t][i].k == 'R') CFG[t][i].v = 0; r->v = 1; }
+                  }
+                  if ((p & PAD_SQUARE) && r->k != 'R') r->v = r->d;
               }
-              if (p & PAD_SQUARE) o->v = o->d;
               if (p & PAD_TRIANGLE)
-                  for (int a = 0; a < 8; a++) for (int b = 0; b < TN[a]; b++) TAB[a][b].v = TAB[a][b].d;
+                  for (int a = 0; a < NCFG; a++) for (int b = 0; b < CFGN[a]; b++) CFG[a][b].v = CFG[a][b].d;
               if (p & PAD_CIRCLE) *scr = S_MENU;
           }
 
@@ -471,7 +372,7 @@ jobs:
               SifLoadModule("rom0:PADMAN", 0, NULL);
 
               GSGLOBAL *gs = gsKit_init_global();
-              GSTEXTURE texLogo, texSm, texBg;
+              GSTEXTURE texLogo, texSm;
 
               gs->PSM = GS_PSM_CT24;
               gs->ZBuffering = GS_SETTING_OFF;
@@ -492,13 +393,7 @@ jobs:
               load_tex(gs, &texBg, bg_raw, 640, 360);
               load_tex(gs, &texFont, font_raw, FONT_TW, FONT_TH);
 
-              for (int a = 0; a < 8; a++)
-                  for (int b = 0; b < TN[a]; b++)
-                      if (TAB[a][b].t == 2) {
-                          int c = 0; const char *q = TAB[a][b].o;
-                          while (*q) if (*q++ == '|') c++;
-                          TAB[a][b].m = c;
-                      }
+              curImg = 0;
 
               padInit(0);
               padPortOpen(0, 0, padBuf);
@@ -539,6 +434,7 @@ jobs:
                   K = W / 640.0f;
                   OY = (H - 360.0f * K) / 2.0f;
 
+                  use_img(gs, &texBg, scr == S_CFG ? tab + 1 : (scr == S_MENU ? 0 : curImg));
                   gsKit_clear(gs, clearCol);
 
                   if (scr == S_CFG) draw_cfg(gs, tab);
@@ -693,6 +589,7 @@ jobs:
               P[1:-1, 1:-1] += np.random.normal(0, 1.5, (h, w, 1))
               b[y0:y1, x0:x1] = P[1:-1, 1:-1]
           fill(b, 56, 296, 16, 258)
+          fill(b, 70, 385, 528, 606, 400)  # apaga o botao SAIR
 
           # 2) tirar o destaque verde de "HISTORIA" (todas as linhas ficam iguais)
           for x in range(78, 90):
@@ -714,6 +611,126 @@ jobs:
           bg = Image.fromarray(np.clip(arr, 0, 255).astype(np.uint8))
           bg.save('bg_preview.png')
           to_raw(bg, 'bg.raw')
+
+          # --- TELAS DE CONFIGURACAO (suas imagens, em ordem alfabetica apos a do menu) ---
+          def hint(b, x0, x1, ya, yb):
+              Lc = b[ya:yb, x0 - 4:x0 - 1].mean(axis=1); Rc = b[ya:yb, x1 + 1:x1 + 4].mean(axis=1)
+              t = np.linspace(0, 1, x1 - x0)[None, :, None]
+              b[ya:yb, x0:x1] = Lc[:, None, :] * (1 - t) + Rc[:, None, :] * t
+
+          def finish(b):
+              im = Image.fromarray(np.clip(b, 0, 255).astype(np.uint8)).resize((640, 360), Image.LANCZOS)
+              im = im.filter(ImageFilter.UnsharpMask(radius=0.8, percent=50, threshold=2))
+              ar = np.array(im).astype(float)
+              yy = np.arange(360)[:, None]; xx = np.arange(640)[None, :]
+              vy = np.clip(np.minimum(yy, 359 - yy) / 22.0, 0, 1); vy = vy * vy * (3 - 2 * vy)
+              vx = np.clip(np.minimum(xx, 639 - xx) / 10.0, 0, 1); vx = vx * vx * (3 - 2 * vx)
+              return Image.fromarray(np.clip(ar * (vy * vx)[:, :, None], 0, 255).astype(np.uint8))
+
+          def S(y, n, d, m): return ('S', y, n, d, m)
+          def T(y, n, d): return ('T', y, n, d, '')
+          def C(y, n, d, o): return ('C', y, n, d, o)
+
+          # layout: trilho0, trilho1, numeroX, textoToggleX, pill0, pill1, escolhaX, faixaX1, painelX, contadorY, escolhaZona
+          LA = (489, 609, 652, 605, 624, 664, 664, 689, 828, 618, 320)
+          LB = (385, 487, 522, 464, 484, 522, 522, 545, 700, 710, 330)
+          LE = (0, 0, 0, 0, 0, 0, 366, 385, 0, 618, 78)
+          SPEC = [
+              (LE, [C(211, 'Esquema de controles', 0, 'Padrão|Alternativo|Clássico')] +
+                   [('R', y, n, int(i == 0), '') for i, (y, n) in enumerate([(322, 'A pé'), (368, 'Mirando'), (413, 'Corpo a corpo'), (459, 'Veículos terrestres / aquáticos'), (504, 'Aeronaves'), (550, 'Bicicleta')])]),
+              (LA, [S(211, 'Sensibilidade de Visão Horizontal', 5, 10), S(257, 'Sensibilidade de Visão Vertical', 5, 10),
+                    S(303, 'Sensibilidade de Mira Horizontal', 5, 10), S(349, 'Sensibilidade de Mira Vertical', 5, 10),
+                    S(395, 'Aceleração de Visão', 5, 10), S(441, 'Aceleração de Mira', 5, 10),
+                    C(487, 'Curva de Resposta de Mira', 0, 'Padrão|Linear|Dinâmica|Acentuada')]),
+              (LA, [C(212, 'Mira Travada', 0, 'Travamento|Mira Livre|Híbrida'), S(257, 'Força da Assistência de Mira', 4, 4),
+                    S(303, 'Tempo de Travar Mira', 4, 8), T(349, 'Alternar Alvo Travado', 0), T(394, 'Assistência de Tiro', 1),
+                    T(440, 'Assistência ao Atirar do Veículo', 1), T(485, 'Saque Rápido', 1),
+                    C(531, 'Seleção de Cobertura', 0, 'Câmera e Movimento|Somente Câmera'), C(576, 'Coldre no Veículo', 0, 'Automático|Manual')]),
+              (LA, [('B', 211, 'Calibração de Brilho', 5, 10), ('A', 257, 'Zona Segura', 0, ''),
+                    S(367, 'Intensidade dos Efeitos de Status do Jogador', 5, 5), S(413, 'Intensidade dos Efeitos de Impacto', 5, 5),
+                    S(459, 'Intensidade dos Efeitos de Percepção', 5, 5), S(505, 'Força do Desfoque de Movimento', 3, 5),
+                    T(550, 'Desmembramento', 1)]),
+              (LA, [C(212, 'Altura (A Pé)', 2, 'Baixa|Média|Alta'), S(257, 'Velocidade de Seguimento Horizontal', 10, 10),
+                    S(303, 'Velocidade de Seguimento Vertical', 10, 10), C(413, 'Altura (Todos os Veículos)', 2, 'Baixa|Média|Alta'),
+                    S(458, 'Velocidade de Seguimento Horizontal (Motorista)', 10, 10), S(504, 'Velocidade de Seguimento Vertical (Motorista)', 10, 10),
+                    S(550, 'Atraso de Seguimento (Motorista)', 0, 10)]),
+              (LA, [T(211, 'Áudio Mono', 0), T(257, 'Redução de Zumbido', 0), T(303, 'Alto-falante do Controle', 0),
+                    C(349, 'Voz do GPS', 3, 'Padrão|Feminina|Masculina|Desligado'), T(395, 'Silenciar Música Licenciada', 1),
+                    C(440, 'Rádio do Veículo', 0, 'Padrão|Aleatório|Desligado'), S(550, 'Volume Principal', 10, 10)]),
+              (LB, [C(212, 'Modo Daltonismo', 0, 'Desligado|Protanopia|Deuteranopia|Tritanopia'), T(257, 'Leitor de Tela', 0),
+                    T(303, 'Converter Voz em Texto', 0), T(349, 'Converter Texto em Voz', 0),
+                    C(394, 'Fundo das Legendas', 0, 'Desligado|Sombra|Caixa'), S(440, 'Opacidade do Fundo das Legendas', 5, 10),
+                    C(486, 'Tamanho das Legendas', 0, 'Padrão|Grande|Enorme'), T(597, 'Toque Único para Comandos Repetidos', 1),
+                    T(642, 'Manter Pressionado Alternável', 0)]),
+          ]
+
+          wides = []
+          for f in sorted(glob.glob('*.jpg') + glob.glob('*.jpeg') + glob.glob('*.png') + glob.glob('*.JPG') + glob.glob('*.PNG')):
+              if 'preview' in f:
+                  continue
+              try:
+                  w_, h_ = Image.open(f).size
+              except Exception:
+                  continue
+              if w_ / h_ > 1.4:
+                  wides.append(f)
+          cfgs = [f for f in wides if f != bg_f][:len(SPEC)]
+          print('telas de config:', cfgs)
+          if not cfgs:
+              cfgs = [bg_f]; SPEC = [(LA, [])]
+
+          for i, path in enumerate(cfgs):
+              lay, rows = SPEC[i]
+              b = np.array(Image.open(path).convert('RGB').resize((1344, 756), Image.LANCZOS)).astype(float)
+              if rows:
+                  bx1, px0, cy, cz = lay[7], lay[8], lay[9], lay[10]
+                  lum = b.mean(axis=2)
+                  ys = [y for y in range(150, 700) if lum[y, 70:80].mean() > 185]
+                  runs, cur = [], []
+                  for y in ys:
+                      if cur and y != cur[-1] + 1: runs.append(cur); cur = []
+                      cur.append(y)
+                  if cur: runs.append(cur)
+                  runs = [q_ for q_ in runs if len(q_) >= 30]
+                  if runs:  # remove o destaque branco que ja vem desenhado
+                      q_ = max(runs, key=len)
+                      y0, y1, x1 = q_[0], q_[-1] + 1, bx1 + 2
+                      ref = b[y1 + 4:y1 + 10, 67:x1] if y1 + 10 < 756 else b[y0 - 10:y0 - 4, 67:x1]
+                      dark = np.median(ref, axis=0)[None, :, :]
+                      l = b[y0:y1, 67:x1].mean(axis=2)
+                      bgm = np.percentile(l, 60, axis=0, keepdims=True)
+                      t = np.clip((bgm - l) / (bgm * 0.55 + 1), 0, 1)[..., None]
+                      b[y0:y1, 67:x1] = dark * (1 - t) + np.array([236, 244, 240.]) * t
+                  for (k, y, nm, d, o) in rows:  # apaga os controles desenhados (eu redesenho no PS2)
+                      ya, yb = y - 20, y + 20
+                      if k == 'S': hint(b, lay[0] - 10, lay[2] + 14, ya, yb)
+                      elif k == 'T': hint(b, lay[3] - (80 if d == 0 else 58) - 4, lay[5] + 4, ya, yb)
+                      elif k == 'C': hint(b, cz, lay[6] + 6, ya, yb)
+                      elif k == 'R': hint(b, 350, 384, ya, yb)
+                  hint(b, 60, 135, cy - 14, cy + 14)
+                  if px0:
+                      fill(b, px0 - 4, 1292, 148, 570 if i == 3 else 335, 300)
+              im = finish(b)
+              im.save('cfg_preview%d.png' % i)
+              to_raw(im, 'cfg%d.raw' % i)
+
+          N = len(cfgs)
+          H = ['#define NCFG %d' % N]
+          H += ['extern unsigned char cfg%d_raw[];' % i for i in range(N)]
+          H.append('static unsigned char *IMGS[NCFG+1]={bg_raw,%s};' % ','.join('cfg%d_raw' % i for i in range(N)))
+          cr, cn, cl = [], [], []
+          for lay, rows in SPEC[:N]:
+              items = []
+              for (k, y, nm, d, o) in rows:
+                  m = (o.count('|') if k == 'C' else (o if k in 'SB' else 1))
+                  if k == 'S' or k == 'B': m = o
+                  items.append('{%d,\'%s\',%d,%d,%d,"%s","%s"}' % (y, k, d, d, m, nm, o if k == 'C' else ''))
+              cr.append('{' + ','.join(items) + '}'); cn.append(str(len(rows))); cl.append('{' + ','.join(map(str, lay)) + '}')
+          H.append('static Row CFG[NCFG][10]={%s};' % ','.join(cr))
+          H.append('static const unsigned char CFGN[NCFG]={%s};' % ','.join(cn))
+          H.append('static const short LAY[NCFG][11]={%s};' % ','.join(cl))
+          H.append('#define BRIGHT (NCFG>3?CFG[3][0].v:5)')
+          open('src/cfg_data.h', 'w').write('\n'.join(H) + '\n')
 
           # --- FONTE (atlas) ---
           fp = None
@@ -751,6 +768,7 @@ jobs:
           $PS2SDK/bin/bin2c logos.raw src/logos.c logos_raw
           $PS2SDK/bin/bin2c bg.raw src/bg.c bg_raw
           $PS2SDK/bin/bin2c font.raw src/font.c font_raw
+          for f in cfg*.raw; do n=${f%.raw}; $PS2SDK/bin/bin2c $f src/$n.c ${n}_raw; done
 
       - name: Compilar
         run: make
