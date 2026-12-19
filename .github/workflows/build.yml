@@ -10,7 +10,9 @@ jobs:
     container: ps2dev/ps2dev:latest
     steps:
       - name: Dependencias
-        run: apk add --no-cache git nodejs cdrkit zip make python3 py3-pillow py3-numpy
+        run: |
+          apk add --no-cache git nodejs cdrkit zip make python3 py3-pillow py3-numpy
+          apk add --no-cache font-dejavu || apk add --no-cache ttf-dejavu || true
 
       - uses: actions/checkout@v4
 
@@ -19,7 +21,7 @@ jobs:
           mkdir -p src
           cat > Makefile <<'EOF'
           EE_BIN = danilo.elf
-          EE_OBJS = src/main.o src/logo.o src/bg.o
+          EE_OBJS = src/main.o src/logo.o src/logos.o src/bg.o src/font.o
           EE_LIBS = -L$(PS2DEV)/gsKit/lib -lgskit -ldmakit -lpacket -lpad -lc -lkernel
 
           all: $(EE_BIN)
@@ -39,18 +41,27 @@ jobs:
           #include <dmaKit.h>
           #include <malloc.h>
           #include <string.h>
+          #include "font_info.h"
 
           extern unsigned char logo_raw[];
+          extern unsigned char logos_raw[];
           extern unsigned char bg_raw[];
+          extern unsigned char font_raw[];
 
           #define MW 1344.0f
           #define MH 756.0f
           #define LOGO_X 51.0f
           #define LOGO_Y 11.0f
-          #define LOGO_S 249.0f
+          #define LSM 120.0f
+
+          enum { S_MENU, S_CFG, S_INFO };
 
           static char padBuf[256] __attribute__((aligned(64)));
-          static const float rowY[5] = {291.0f, 359.0f, 429.0f, 498.0f, 569.0f};
+          static const float rowY[4] = {291.0f, 359.0f, 429.0f, 498.0f};
+          static GSTEXTURE texFont;
+          static float K = 1.0f, OY = 0.0f;
+          #define X(v) ((v) * K)
+          #define Y(v) (OY + (v) * K)
 
           static float clampf(float v, float a, float b) { return v < a ? a : (v > b ? b : v); }
           static float smooth(float u) { u = clampf(u, 0.0f, 1.0f); return u * u * (3.0f - 2.0f * u); }
@@ -60,6 +71,7 @@ jobs:
               int ia = (int)(clampf(a, 0.0f, 1.0f) * 128.0f);
               return GS_SETREG_RGBAQ(r, g, b, ia, 0x00);
           }
+          static u64 col(int r, int g, int b) { return GS_SETREG_RGBAQ(r, g, b, 0x80, 0x00); }
 
           static void blend_normal(GSGLOBAL *gs) { gsKit_set_primalpha(gs, GS_SETREG_ALPHA(0, 1, 0, 1, 0), 0); }
           static void blend_add(GSGLOBAL *gs)    { gsKit_set_primalpha(gs, GS_SETREG_ALPHA(0, 2, 0, 1, 0), 0); }
@@ -79,16 +91,364 @@ jobs:
               gsKit_texture_upload(gs, t);
           }
 
-          static void draw_logo(GSGLOBAL *gs, GSTEXTURE *t, float x, float y, float s, float grow, float a)
+          /* ---------- texto (atlas gerado no prep.py) ---------- */
+          static unsigned next_cp(const unsigned char **p)
           {
-              gsKit_prim_sprite_texture(gs, t,
-                  x - grow, y - grow, 0.0f, 0.0f,
-                  x + s + grow, y + s + grow, 256.0f, 256.0f,
-                  3, rgba(128, 128, 128, a));
+              unsigned c = *(*p)++;
+              if (c < 0x80) return c;
+              if ((c & 0xE0) == 0xC0) { unsigned d = *(*p)++; return ((c & 0x1F) << 6) | (d & 0x3F); }
+              if ((c & 0xF0) == 0xE0) { unsigned d = *(*p)++; unsigned e = *(*p)++; return ((c & 0x0F) << 12) | ((d & 0x3F) << 6) | (e & 0x3F); }
+              return '?';
+          }
+          static int gidx(unsigned cp)
+          {
+              for (int i = 0; i < FONT_N; i++) if (font_cp[i] == cp) return i;
+              return 0;
+          }
+          static float text_w(const char *s, float sc)
+          {
+              const unsigned char *p = (const unsigned char *)s;
+              float w = 0;
+              while (*p) w += font_adv[gidx(next_cp(&p))] * sc;
+              return w;
+          }
+          static void text(GSGLOBAL *gs, float x, float y, float sc, int r, int g, int b, float a, const char *s)
+          {
+              const unsigned char *p = (const unsigned char *)s;
+              y = (float)(int)(y + 0.5f);
+              while (*p) {
+                  int i = gidx(next_cp(&p));
+                  float dx = (float)(int)(x + 0.5f);
+                  float u = (float)((i % FONT_COLS) * FONT_CW), v = (float)((i / FONT_COLS) * FONT_CH);
+                  gsKit_prim_sprite_texture(gs, &texFont, dx, y, u, v,
+                      dx + FONT_CW * sc, y + FONT_CH * sc, u + FONT_CW, v + FONT_CH, 5, rgba(r / 2, g / 2, b / 2, a));
+                  x += font_adv[i] * sc;
+              }
+          }
+          static void vr(GSGLOBAL *gs, float x1, float y1, float x2, float y2, int r, int g, int b, float a)
+          {
+              gsKit_prim_sprite(gs, X(x1), Y(y1), X(x2), Y(y2), 2, rgba(r, g, b, a));
+          }
+          static void vt(GSGLOBAL *gs, float x, float y, float sc, int r, int g, int b, const char *s)
+          {
+              text(gs, X(x), Y(y), sc * K, r, g, b, 1.0f, s);
+          }
+          static void vtr(GSGLOBAL *gs, float xr, float y, float sc, int r, int g, int b, const char *s)
+          {
+              vt(gs, xr - text_w(s, sc), y, sc, r, g, b, s);
+          }
+          static void wrap(GSGLOBAL *gs, const char *s, float x, float y, float mw, float lh, float sc)
+          {
+              char w[48];
+              float cx = x;
+              while (*s) {
+                  int n = 0;
+                  while (*s && *s != ' ' && n < 47) w[n++] = *s++;
+                  w[n] = 0;
+                  while (*s == ' ') s++;
+                  float ww = text_w(w, sc);
+                  if (cx + ww > x + mw && cx > x) { cx = x; y += lh; }
+                  vt(gs, cx, y, sc, 205, 220, 214, w);
+                  cx += ww + font_adv[0] * sc;
+              }
+          }
+
+          /* ---------- configuracoes ---------- */
+          typedef struct { const char *n; int t, v, d, m; const char *o, *h; } Opt;
+          #define SL(n,v,h)   {n, 0, v, v, 10, "", h}
+          #define TG(n,v,h)   {n, 1, v, v, 1, "", h}
+          #define SE(n,v,o,h) {n, 2, v, v, 0, o, h}
+          #define NN(a) ((int)(sizeof(a) / sizeof((a)[0])))
+
+          static Opt T0[] = {
+              SE("Prévia dos controles", 0, "A pé|Mirando|Corpo a corpo|Veículos|Aeronaves|Bicicleta", "Escolha a situação para ver os botões."),
+              TG("Vibração do Controle", 1, "Liga ou desliga a vibração do controle."),
+              TG("Layout Canhoto", 0, "Troca as funções dos dois analógicos."),
+          };
+          static Opt T1[] = {
+              SL("Sensibilidade de Visão Horizontal", 5, "Velocidade da câmera horizontal ao olhar ao redor."),
+              SL("Sensibilidade de Visão Vertical", 5, "Velocidade da câmera vertical ao olhar ao redor."),
+              SL("Sensibilidade de Mira Horizontal", 5, "Velocidade horizontal ao mirar."),
+              SL("Sensibilidade de Mira Vertical", 5, "Velocidade vertical ao mirar."),
+              SL("Aceleração de Visão", 5, "Quanto a câmera acelera ao empurrar o analógico."),
+              SL("Aceleração de Mira", 5, "Quanto a mira acelera ao empurrar o analógico."),
+              SE("Curva de Resposta de Mira", 0, "Padrão|Linear|Dinâmica|Acentuada", "Formato da curva de resposta do analógico."),
+              SL("Zona Morta do Analógico", 2, "Ignora pequenos movimentos do analógico."),
+              TG("Inverter Visão Vertical", 0, "Inverte o eixo vertical da câmera."),
+              TG("Inverter Mira Vertical", 0, "Inverte o eixo vertical da mira."),
+          };
+          static Opt T2[] = {
+              SE("Mira Travada", 0, "Travamento|Mira Livre|Híbrida", "Mirar sempre tentará travar a mira no alvo mais próximo."),
+              SL("Força da Assistência de Mira", 4, "Intensidade da ajuda para mirar."),
+              SL("Tempo de Travar Mira", 4, "Tempo para travar a mira em um alvo."),
+              TG("Alternar Alvo Travado", 0, "Permite trocar o alvo travado."),
+              TG("Assistência de Tiro", 1, "Ajuda a acertar os tiros."),
+              TG("Assistência ao Atirar do Veículo", 1, "Ajuda a mirar enquanto dirige."),
+              TG("Saque Rápido", 1, "Saca a arma rapidamente."),
+              SE("Seleção de Cobertura", 0, "Câmera e Movimento|Somente Câmera", "Como a cobertura é escolhida."),
+              SE("Coldre no Veículo", 0, "Automático|Manual", "Guardar a arma ao entrar em veículos."),
+              SE("Dificuldade", 1, "Fácil|Normal|Difícil", "Dificuldade geral do jogo."),
+          };
+          static Opt T3[] = {
+              SL("Brilho", 5, "Ajusta o brilho da tela. Funciona agora."),
+              SL("Zona Segura", 0, "Margem de segurança para TVs antigas."),
+              SL("Efeitos de Status do Jogador", 5, "Intensidade dos efeitos de status."),
+              SL("Efeitos de Impacto", 5, "Intensidade dos efeitos nas bordas, como sangue e projéteis."),
+              SL("Efeitos de Percepção", 5, "Intensidade dos efeitos de percepção."),
+              SL("Força do Desfoque de Movimento", 3, "Intensidade do desfoque ao se mover."),
+              TG("Desmembramento", 1, "Liga ou desliga o desmembramento."),
+              TG("Sangue", 1, "Liga ou desliga o sangue."),
+          };
+          static Opt T4[] = {
+              TG("Mostrar Minimapa", 1, "Exibe o minimapa no canto da tela."),
+              SE("Tamanho do Minimapa", 1, "Pequeno|Médio|Grande", "Tamanho do minimapa."),
+              TG("Mostrar HUD", 1, "Exibe a interface durante o jogo."),
+              SE("Tamanho do HUD", 1, "Pequeno|Médio|Grande", "Tamanho dos elementos da interface."),
+              TG("Marcadores de Missão", 1, "Mostra marcadores de objetivo."),
+              TG("Dicas na Tela", 1, "Mostra dicas durante o jogo."),
+              TG("Indicador de Dano", 1, "Mostra de onde veio o dano."),
+              SE("Unidades", 0, "Métrico|Imperial", "Sistema de unidades."),
+          };
+          static Opt T5[] = {
+              SE("Altura (A Pé)", 2, "Baixa|Média|Alta", "A altura da câmera enquanto estiver a pé."),
+              SL("Velocidade de Seguimento Horizontal", 10, "Velocidade horizontal da câmera a pé."),
+              SL("Velocidade de Seguimento Vertical", 10, "Velocidade vertical da câmera a pé."),
+              SE("Altura (Todos os Veículos)", 2, "Baixa|Média|Alta", "A altura da câmera nos veículos."),
+              SL("Seguimento Horizontal (Motorista)", 10, "Velocidade horizontal ao dirigir."),
+              SL("Seguimento Vertical (Motorista)", 10, "Velocidade vertical ao dirigir."),
+              SL("Atraso de Seguimento (Motorista)", 0, "Atraso da câmera ao dirigir."),
+              TG("Balanço da Câmera", 1, "Movimento leve da câmera ao correr."),
+              SE("Campo de Visão", 0, "Padrão|Amplo|Máximo", "Abertura do campo de visão."),
+          };
+          static Opt T6[] = {
+              TG("Áudio Mono", 0, "Mistura o áudio em um único canal."),
+              TG("Redução de Zumbido", 0, "Reduz zumbidos agudos."),
+              TG("Alto-falante do Controle", 0, "Toca sons no controle."),
+              SE("Voz do GPS", 3, "Padrão|Feminina|Masculina|Desligado", "Escolha o tipo de áudio das direções de GPS ao dirigir."),
+              TG("Silenciar Música Licenciada", 1, "Silencia músicas licenciadas."),
+              SE("Rádio do Veículo", 0, "Padrão|Aleatório|Desligado", "Comportamento do rádio nos veículos."),
+              SL("Volume Principal", 10, "Volume geral do jogo."),
+              SL("Volume da Música", 7, "Volume da trilha sonora."),
+              SL("Volume dos Efeitos", 8, "Volume dos efeitos sonoros."),
+              SL("Volume das Vozes", 8, "Volume dos diálogos."),
+          };
+          static Opt T7[] = {
+              SE("Modo Daltonismo", 0, "Desligado|Protanopia|Deuteranopia|Tritanopia", "Ajusta as cores para diferentes tipos de daltonismo."),
+              TG("Leitor de Tela", 0, "Lê os menus em voz alta."),
+              TG("Converter Voz em Texto", 0, "Transcreve a voz em texto."),
+              TG("Converter Texto em Voz", 0, "Lê o texto em voz alta."),
+              SE("Fundo das Legendas", 0, "Desligado|Sombra|Caixa", "Estilo do fundo das legendas."),
+              SL("Opacidade do Fundo das Legendas", 5, "Opacidade do fundo das legendas."),
+              SE("Tamanho das Legendas", 0, "Padrão|Grande|Enorme", "Tamanho das legendas."),
+              TG("Toque Único para Comandos Repetidos", 1, "Um toque no lugar de apertar várias vezes."),
+              TG("Manter Pressionado Alternável", 0, "Alterna em vez de segurar o botão."),
+          };
+          static Opt *TAB[8] = {T0, T1, T2, T3, T4, T5, T6, T7};
+          static const int TN[8] = {NN(T0), NN(T1), NN(T2), NN(T3), NN(T4), NN(T5), NN(T6), NN(T7)};
+          static const char *TABN[8] = {"ESQUEMA", "CONTROLE", "JOGABILIDADE", "EXIBIÇÃO", "INTERFACE", "CÂMERA", "ÁUDIO", "ACESSIBILIDADE"};
+          static int rowSel[8], rowOff[8];
+          #define BRIGHT (T3[0].v)
+
+          static const char *MAPS[6][16] = {
+              {"L1|Coldre", "L2|Mirar / Interagir", "R1|Cobertura", "R2|Atirar", "Triângulo|Interagir", "Quadrado|Corpo a corpo",
+               "Círculo|Agachar", "X|Pular / Escalar", "L3|Correr", "R3|Olhar para trás", "L|Mover", "R|Olhar", "Select|Mapa", "Start|Pausa", 0},
+              {"L2|Mirar", "R2|Atirar", "R1|Trocar de ombro", "L1|Coldre", "Quadrado|Recarregar", "Círculo|Cobertura", "X|Pular", "L3|Correr", "R|Mira fina", 0},
+              {"Quadrado|Atacar", "Triângulo|Agarrar", "Círculo|Esquivar", "X|Pular", "R1|Bloquear", "L3|Correr", "L|Mover", "R|Olhar", 0},
+              {"R2|Acelerar", "L2|Frear / Ré", "X|Freio de mão", "Quadrado|Buzina", "Triângulo|Sair", "Círculo|Câmera", "R1|Nitro", "L1|Rádio", "L|Direção", 0},
+              {"R2|Acelerar", "L2|Reduzir", "L|Inclinar", "R|Câmera", "Quadrado|Trem de pouso", "Triângulo|Sair", "X|Disparar", 0},
+              {"R2|Pedalar", "L2|Frear", "X|Empinar", "Quadrado|Buzina", "Triângulo|Descer", "L|Direção", "R|Câmera", 0},
+          };
+
+          static void fade_v(GSGLOBAL *gs, float y1, float y2, int a1, int a2)
+          {
+              float W = (float)gs->Width;
+              u64 c1 = GS_SETREG_RGBAQ(0, 0, 0, a1, 0), c2 = GS_SETREG_RGBAQ(0, 0, 0, a2, 0);
+              blend_normal(gs);
+              gsKit_prim_quad_gouraud(gs, 0, y1, W, y1, 0, y2, W, y2, 8, c1, c1, c2, c2);
+          }
+          static void bg_grad(GSGLOBAL *gs)
+          {
+              float W = (float)gs->Width, H = (float)gs->Height;
+              blend_normal(gs);
+              gsKit_prim_quad_gouraud(gs, 0, 0, W, 0, 0, H, W, H, 1, col(10, 62, 50), col(10, 62, 50), col(2, 20, 16), col(2, 20, 16));
+          }
+          static void bars(GSGLOBAL *gs)
+          {
+              float W = (float)gs->Width, H = (float)gs->Height;
+              blend_normal(gs);
+              gsKit_prim_sprite(gs, 0, 0, W, OY, 9, rgba(0, 0, 0, 1.0f));
+              gsKit_prim_sprite(gs, 0, H - OY, W, H, 9, rgba(0, 0, 0, 1.0f));
+              fade_v(gs, OY, OY + 18.0f * K, 128, 0);
+              fade_v(gs, OY + 342.0f * K, OY + 360.0f * K, 0, 128);
+          }
+
+          static void opt_name(const char *o, int n, char *out)
+          {
+              int i = 0;
+              while (n > 0 && *o) { if (*o == '|') n--; o++; }
+              while (*o && *o != '|' && i < 47) out[i++] = *o++;
+              out[i] = 0;
+          }
+          static char *num(char *o, int v)
+          {
+              if (v >= 10) *o++ = '0' + v / 10;
+              *o++ = '0' + v % 10;
+              return o;
+          }
+
+          static void draw_cfg(GSGLOBAL *gs, int tab)
+          {
+              Opt *O = TAB[tab];
+              int n = TN[tab], row = rowSel[tab], off = rowOff[tab];
+              char buf[96], nm[48];
+              bg_grad(gs);
+              vt(gs, 24, 8, 1.3f, 240, 248, 244, "CONFIGURAÇÕES");
+
+              float tx = 24;
+              for (int i = 0; i < 8; i++) {
+                  float w = text_w(TABN[i], 0.72f) + 12;
+                  if (i == tab) { vr(gs, tx, 46, tx + w, 66, 226, 242, 236, 1.0f); vt(gs, tx + 6, 48, 0.72f, 8, 40, 32, TABN[i]); }
+                  else { vr(gs, tx, 46, tx + w, 66, 20, 78, 66, 0.8f); vt(gs, tx + 6, 48, 0.72f, 190, 215, 205, TABN[i]); }
+                  tx += w + 3;
+              }
+
+              for (int i = 0; i < 7 && off + i < n; i++) {
+                  Opt *o = &O[off + i];
+                  float y = 84.0f + i * 30.0f;
+                  int sel = (off + i == row);
+                  if (sel) {
+                      blend_add(gs);
+                      vr(gs, 24, y, 404, y + 28, 255, 255, 255, 0.20f);
+                      blend_normal(gs);
+                      vr(gs, 24, y + 4, 27, y + 24, 80, 240, 134, 1.0f);
+                  }
+                  vr(gs, 24, y + 29, 404, y + 30, 255, 255, 255, 0.12f);
+                  int c = sel ? 255 : 205;
+                  vt(gs, 34, y + 4, 0.95f, c, c, c, o->n);
+                  if (o->t == 0) {
+                      float fw = 80.0f * o->v / o->m;
+                      vr(gs, 262, y + 11, 342, y + 17, 62, 92, 86, 1.0f);
+                      vr(gs, 262, y + 11, 262 + fw, y + 17, 98, 232, 166, 1.0f);
+                      vr(gs, 261 + fw, y + 8, 263 + fw, y + 20, 255, 255, 255, 1.0f);
+                      char *e = num(buf, o->v); *e = 0;
+                      vtr(gs, 396, y + 4, 0.95f, c, c, c, buf);
+                  } else if (o->t == 1) {
+                      vtr(gs, 344, y + 4, 0.95f, c, c, c, o->v ? "Ligado" : "Desligado");
+                      vr(gs, 352, y + 7, 388, y + 21, o->v ? 98 : 105, o->v ? 232 : 120, o->v ? 166 : 115, 1.0f);
+                      vr(gs, o->v ? 372.0f : 354.0f, y + 9, o->v ? 386.0f : 368.0f, y + 19, 255, 255, 255, 1.0f);
+                  } else {
+                      opt_name(o->o, o->v, nm);
+                      char *e = buf;
+                      strcpy(e, nm); e += strlen(nm);
+                      *e++ = ' '; *e++ = ' ';
+                      e = num(e, o->v + 1); *e++ = '/'; e = num(e, o->m + 1);
+                      strcpy(e, "  <  >");
+                      vtr(gs, 396, y + 4, 0.95f, c, c, c, buf);
+                  }
+              }
+              if (n > 7) {
+                  vr(gs, 408, 84, 410, 294, 255, 255, 255, 0.12f);
+                  vr(gs, 408, 84.0f + 210.0f * off / n, 410, 84.0f + 210.0f * (off + 7) / n, 98, 232, 166, 1.0f);
+              }
+
+              /* painel direito */
+              if (tab == 0) {
+                  int cat = O[0].v;
+                  opt_name(O[0].o, cat, nm);
+                  vt(gs, 424, 84, 1.15f, 240, 248, 244, nm);
+                  vr(gs, 424, 108, 620, 109, 98, 232, 166, 0.6f);
+                  for (int l = 0; MAPS[cat][l]; l++) {
+                      char a[24]; const char *s = MAPS[cat][l]; int i = 0;
+                      while (*s && *s != '|') a[i++] = *s++;
+                      a[i] = 0; if (*s) s++;
+                      vt(gs, 424, 114.0f + l * 15.0f, 0.78f, 98, 232, 166, a);
+                      vt(gs, 492, 114.0f + l * 15.0f, 0.78f, 225, 235, 230, s);
+                  }
+              } else {
+                  vt(gs, 424, 84, 1.0f, 240, 248, 244, O[row].n);
+                  vr(gs, 424, 108, 620, 109, 98, 232, 166, 0.6f);
+                  wrap(gs, O[row].h, 424, 116, 190, 18, 0.9f);
+              }
+
+              char *e = num(buf, row + 1); *e++ = ' '; *e++ = '/'; *e++ = ' '; e = num(e, n); *e = 0;
+              vt(gs, 24, 304, 0.85f, 98, 232, 166, buf);
+              vt(gs, 24, 336, 0.7f, 180, 205, 195, "L1/R1 Aba    Esq/Dir Alterar    Quadrado Padrão    Triângulo Tudo    Círculo Voltar");
+              bars(gs);
+          }
+
+          static const char *INFO_T[4] = {"MODO HISTÓRIA", "ONLINE", "", "CRÉDITOS"};
+          static const char *INFO_B[4] = {
+              "danilo e o capa grossa. São Paulo, Cracolândia. O modo história ainda está em desenvolvimento.",
+              "O modo online não está disponível neste console. Volte em uma versão futura.",
+              "",
+              "Danilo Grande Roubo de Automóveis. Criado por Danilo. Personagens: Danilo e o Capa Grossa. Programação: PS2DEV e gsKit. Obrigado por jogar!"};
+          static void draw_info(GSGLOBAL *gs, int page)
+          {
+              bg_grad(gs);
+              vt(gs, 24, 20, 1.3f, 240, 248, 244, INFO_T[page]);
+              vr(gs, 24, 56, 616, 57, 98, 232, 166, 0.6f);
+              wrap(gs, INFO_B[page], 24, 76, 560, 24, 1.1f);
+              vt(gs, 24, 336, 0.8f, 180, 205, 195, "Círculo Voltar");
+              bars(gs);
+          }
+
+          static void cfg_input(u32 p, int *tab, int *scr)
+          {
+              if (p & PAD_L1) *tab = (*tab + 7) % 8;
+              if (p & PAD_R1) *tab = (*tab + 1) % 8;
+              int t = *tab, n = TN[t];
+              if ((p & PAD_DOWN) && rowSel[t] < n - 1) rowSel[t]++;
+              if ((p & PAD_UP) && rowSel[t] > 0) rowSel[t]--;
+              if (rowSel[t] < rowOff[t]) rowOff[t] = rowSel[t];
+              if (rowSel[t] >= rowOff[t] + 7) rowOff[t] = rowSel[t] - 6;
+              Opt *o = &TAB[t][rowSel[t]];
+              int dv = 0;
+              if (p & PAD_LEFT) dv = -1;
+              if (p & PAD_RIGHT) dv = 1;
+              if ((p & PAD_CROSS) && o->t != 0) dv = 1;
+              if (dv) {
+                  if (o->t == 1) o->v = !o->v;
+                  else if (o->t == 0) o->v = (int)clampf((float)(o->v + dv), 0.0f, (float)o->m);
+                  else o->v = (o->v + dv + o->m + 1) % (o->m + 1);
+              }
+              if (p & PAD_SQUARE) o->v = o->d;
+              if (p & PAD_TRIANGLE)
+                  for (int a = 0; a < 8; a++) for (int b = 0; b < TN[a]; b++) TAB[a][b].v = TAB[a][b].d;
+              if (p & PAD_CIRCLE) *scr = S_MENU;
+          }
+
+          /* ---------- logo: aparece de cima para baixo com brilho ---------- */
+          static void slice(GSGLOBAL *gs, GSTEXTURE *t, float x, float y, float s, float v0, float v1, float gr, float a, int c)
+          {
+              if (v0 < 0.0f) v0 = 0.0f;
+              if (v1 > 256.0f) v1 = 256.0f;
+              if (v1 <= v0 || a <= 0.0f) return;
+              float k = s / 256.0f;
+              gsKit_prim_sprite_texture(gs, t, x - gr, y + v0 * k, 0.0f, v0, x + s + gr, y + v1 * k, 256.0f, v1, 3, rgba(c, c, c, a));
+          }
+
+          static void draw_reveal(GSGLOBAL *gs, GSTEXTURE *t, float x, float y, float s, float edge)
+          {
+              float solid = edge - 24.0f;
+              blend_normal(gs);
+              slice(gs, t, x, y, s, 0.0f, solid, 0.0f, 1.0f, 128);
+              for (int i = 0; i < 3; i++)
+                  slice(gs, t, x, y, s, solid + i * 8.0f, solid + i * 8.0f + 8.0f, 0.0f, 1.0f - (i + 0.5f) / 3.0f, 128);
+              float ge = 1.0f - clampf((edge - 256.0f) / 24.0f, 0.0f, 1.0f);
+              if (ge > 0.0f) {
+                  blend_add(gs);
+                  for (int i = 0; i < 6; i++) {
+                      float v1 = edge - i * 8.0f - 4.0f, a = (1.0f - i / 6.0f) * ge;
+                      slice(gs, t, x, y, s, v1 - 8.0f, v1, 0.0f, a * 0.8f, 220);
+                      slice(gs, t, x, y, s, v1 - 8.0f, v1, 6.0f, a * 0.30f, 200);
+                  }
+                  blend_normal(gs);
+              }
           }
 
           static u32 read_pad(u32 *old)
           {
+              static int hold = 0;
               struct padButtonStatus b;
               int st = padGetState(0, 0);
               if (st != PAD_STATE_STABLE && st != PAD_STATE_FINDCTP1)
@@ -97,6 +457,9 @@ jobs:
                   return 0;
               u32 cur = 0xffff ^ b.btns;
               u32 pressed = cur & ~(*old);
+              u32 dirs = PAD_UP | PAD_DOWN | PAD_LEFT | PAD_RIGHT;
+              if (cur & dirs) { hold++; if (hold > 18 && (hold & 3) == 0) pressed |= cur & dirs; }
+              else hold = 0;
               *old = cur;
               return pressed;
           }
@@ -108,7 +471,7 @@ jobs:
               SifLoadModule("rom0:PADMAN", 0, NULL);
 
               GSGLOBAL *gs = gsKit_init_global();
-              GSTEXTURE texLogo, texBg;
+              GSTEXTURE texLogo, texSm, texBg;
 
               gs->PSM = GS_PSM_CT24;
               gs->ZBuffering = GS_SETTING_OFF;
@@ -125,85 +488,122 @@ jobs:
               gsKit_set_test(gs, GS_ZTEST_OFF);
 
               load_tex(gs, &texLogo, logo_raw, 256, 256);
+              load_tex(gs, &texSm, logos_raw, 120, 120);
               load_tex(gs, &texBg, bg_raw, 640, 360);
+              load_tex(gs, &texFont, font_raw, FONT_TW, FONT_TH);
+
+              for (int a = 0; a < 8; a++)
+                  for (int b = 0; b < TN[a]; b++)
+                      if (TAB[a][b].t == 2) {
+                          int c = 0; const char *q = TAB[a][b].o;
+                          while (*q) if (*q++ == '|') c++;
+                          TAB[a][b].m = c;
+                      }
 
               padInit(0);
               padPortOpen(0, 0, padBuf);
 
               float fps = (gs->Mode == GS_MODE_PAL) ? 50.0f : 60.0f;
-              int frame = 0, sel = 0;
+              int frame = 0, sel = 0, scr = S_MENU, tab = 0, info = 0;
               float flash = 0.0f;
               u32 oldPad = 0;
-              u64 clearCol = GS_SETREG_RGBAQ(19, 19, 31, 0x80, 0x00);
+              u64 clearCol = GS_SETREG_RGBAQ(0, 0, 0, 0x80, 0x00);
 
-              const float T_FADE = 1.6f, T_GLOW0 = 1.2f, T_GLOW1 = 3.0f, T_MOVE0 = 3.4f, T_MOVE1 = 4.8f;
+              const float T_R0 = 0.3f, T_R1 = 2.8f, T_G1 = 4.2f, T_M0 = 4.3f, T_M1 = 5.6f;
 
               for (;;) {
                   float t = (float)frame / fps;
                   frame++;
 
                   u32 pressed = read_pad(&oldPad);
-                  if (pressed && t < T_MOVE1) {
-                      frame = (int)(T_MOVE1 * fps) + 1;
-                      t = T_MOVE1 + 0.01f;
-                  } else if (t >= T_MOVE1) {
-                      if ((pressed & PAD_DOWN) && sel < 4) sel++;
-                      if ((pressed & PAD_UP) && sel > 0) sel--;
-                      if (pressed & PAD_CROSS) {
-                          flash = 1.0f;
-                          if (sel == 4) Exit(0);
+                  if (scr == S_MENU) {
+                      if (pressed && t < T_M1) {
+                          frame = (int)(T_M1 * fps) + 1;
+                          t = T_M1 + 0.01f;
+                      } else if (t >= T_M1) {
+                          if ((pressed & PAD_DOWN) && sel < 3) sel++;
+                          if ((pressed & PAD_UP) && sel > 0) sel--;
+                          if (pressed & PAD_CROSS) {
+                              flash = 1.0f;
+                              if (sel == 2) scr = S_CFG; else { scr = S_INFO; info = sel; }
+                          }
                       }
+                  } else if (scr == S_INFO) {
+                      if (pressed & (PAD_CIRCLE | PAD_CROSS)) scr = S_MENU;
+                  } else {
+                      cfg_input(pressed, &tab, &scr);
                   }
                   flash = flash > 0.0f ? flash - 0.06f : 0.0f;
 
                   float W = (float)gs->Width, H = (float)gs->Height;
-                  float sx = W / MW, sy = H / MH;
-                  float s = sx < sy ? sx : sy;
-                  float ox = (W - MW * s) / 2.0f, oy = (H - MH * s) / 2.0f;
-
-                  float fx = ox + LOGO_X * s, fy = oy + LOGO_Y * s, fs = LOGO_S * s;
-                  float s0 = (H < W ? H : W) * 0.60f;
-                  float x0 = (W - s0) / 2.0f, y0 = (H - s0) / 2.0f;
-
-                  float p = smooth((t - T_MOVE0) / (T_MOVE1 - T_MOVE0));
-                  float lx = x0 + (fx - x0) * p;
-                  float ly = y0 + (fy - y0) * p;
-                  float ls = s0 + (fs - s0) * p;
-
-                  float fade = smooth(t / T_FADE);
-                  float gi = 0.0f;
-                  if (t > T_GLOW0 && t < T_GLOW1) {
-                      float u = (t - T_GLOW0) / (T_GLOW1 - T_GLOW0);
-                      gi = 1.0f - (u < 0.5f ? 1.0f - 2.0f * u : 2.0f * u - 1.0f);
-                      gi = smooth(gi);
-                  }
+                  K = W / 640.0f;
+                  OY = (H - 360.0f * K) / 2.0f;
 
                   gsKit_clear(gs, clearCol);
 
-                  blend_normal(gs);
-                  if (p > 0.0f) {
-                      gsKit_prim_sprite_texture(gs, &texBg,
-                          ox, oy, 0.0f, 0.0f,
-                          ox + MW * s, oy + MH * s, 640.0f, 360.0f,
-                          1, rgba(128, 128, 128, p));
+                  if (scr == S_CFG) draw_cfg(gs, tab);
+                  else if (scr == S_INFO) draw_info(gs, info);
+                  else {
+                      float sx = W / MW, sy = H / MH;
+                      float s = sx < sy ? sx : sy;
+                      float ox = (W - MW * s) / 2.0f, oy = (H - MH * s) / 2.0f;
 
-                      float cy = rowY[sel];
-                      float y1 = oy + (cy - 33.0f) * s, y2 = oy + (cy + 33.0f) * s;
-                      blend_add(gs);
-                      gsKit_prim_sprite(gs, ox + 78.0f * s, y1, ox + 372.0f * s, y2, 2,
-                          rgba(255, 255, 255, (0.10f + 0.25f * flash) * p));
+                      float fx = (float)(int)(ox + LOGO_X * s + 0.5f), fy = (float)(int)(oy + LOGO_Y * s + 0.5f);
+                      float s0 = (H < W ? H : W) * 0.60f;
+                      float x0 = (W - s0) / 2.0f, y0 = (H - s0) / 2.0f;
+
+                      float p = smooth((t - T_M0) / (T_M1 - T_M0));
+                      float lx = x0 + (fx - x0) * p;
+                      float ly = y0 + (fy - y0) * p;
+                      float ls = s0 + (LSM - s0) * p;
+
+                      float edge = smooth((t - T_R0) / (T_R1 - T_R0)) * 280.0f;
+                      float gi = 0.0f;
+                      if (t > T_R1 && t < T_G1) {
+                          float u = (t - T_R1) / (T_G1 - T_R1);
+                          gi = smooth(1.0f - (u < 0.5f ? 1.0f - 2.0f * u : 2.0f * u - 1.0f));
+                      }
+
                       blend_normal(gs);
-                      gsKit_prim_sprite(gs, ox + 80.0f * s, y1 + 6.0f * s, ox + 86.0f * s, y2 - 6.0f * s, 2,
-                          rgba(80, 240, 134, p));
+                      if (p > 0.0f) {
+                          gsKit_prim_sprite_texture(gs, &texBg,
+                              ox, oy, 0.0f, 0.0f,
+                              ox + MW * s, oy + MH * s, 640.0f, 360.0f,
+                              1, rgba(128, 128, 128, p));
+
+                          float cy = rowY[sel];
+                          float y1 = oy + (cy - 33.0f) * s, y2 = oy + (cy + 33.0f) * s;
+                          blend_add(gs);
+                          gsKit_prim_sprite(gs, ox + 78.0f * s, y1, ox + 372.0f * s, y2, 2,
+                              rgba(255, 255, 255, (0.10f + 0.25f * flash) * p));
+                          blend_normal(gs);
+                          gsKit_prim_sprite(gs, ox + 80.0f * s, y1 + 6.0f * s, ox + 86.0f * s, y2 - 6.0f * s, 2,
+                              rgba(80, 240, 134, p));
+                      }
+
+                      blend_normal(gs);
+                      if (p >= 1.0f) {
+                          gsKit_prim_sprite_texture(gs, &texSm, fx, fy, 0.0f, 0.0f, fx + LSM, fy + LSM, LSM, LSM, 3, rgba(128, 128, 128, 1.0f));
+                      } else {
+                          draw_reveal(gs, &texLogo, lx, ly, ls, edge);
+                          if (gi > 0.01f) {
+                              blend_add(gs);
+                              slice(gs, &texLogo, lx, ly, ls, 0.0f, 256.0f, 0.0f, gi * 0.55f, 200);
+                              slice(gs, &texLogo, lx, ly, ls, 0.0f, 256.0f, ls * 0.05f, gi * 0.30f, 200);
+                              slice(gs, &texLogo, lx, ly, ls, 0.0f, 256.0f, ls * 0.11f, gi * 0.15f, 200);
+                              blend_normal(gs);
+                          }
+                      }
+                      fade_v(gs, 0.0f, 0.0f, 0, 0);
                   }
 
-                  blend_normal(gs);
-                  draw_logo(gs, &texLogo, lx, ly, ls, 0.0f, fade);
-                  if (gi > 0.01f) {
+                  /* brilho (funciona de verdade) */
+                  if (BRIGHT < 5) {
+                      blend_normal(gs);
+                      gsKit_prim_sprite(gs, 0, 0, W, H, 10, rgba(0, 0, 0, (5 - BRIGHT) * 0.12f));
+                  } else if (BRIGHT > 5) {
                       blend_add(gs);
-                      draw_logo(gs, &texLogo, lx, ly, ls, 0.0f, gi * 0.55f);
-                      draw_logo(gs, &texLogo, lx, ly, ls, ls * 0.05f, gi * 0.30f);
-                      draw_logo(gs, &texLogo, lx, ly, ls, ls * 0.11f, gi * 0.15f);
+                      gsKit_prim_sprite(gs, 0, 0, W, H, 10, rgba(255, 255, 255, (BRIGHT - 5) * 0.04f));
                       blend_normal(gs);
                   }
 
@@ -217,15 +617,17 @@ jobs:
       - name: Preparar imagens
         run: |
           cat > prep.py <<'EOF'
-          import glob, struct
+          import glob
           import numpy as np
-          from PIL import Image, ImageFilter
+          from PIL import Image, ImageFilter, ImageFont, ImageDraw
           from collections import deque
+
+          np.random.seed(1)
 
           # --- achar as imagens: quadrada = logo, larga = fundo do menu ---
           logo_f = bg_f = None
           for f in sorted(glob.glob('*.jpg') + glob.glob('*.jpeg') + glob.glob('*.png') + glob.glob('*.JPG') + glob.glob('*.PNG')):
-              if f.startswith('logo.') and f.endswith('.raw'):
+              if 'preview' in f:
                   continue
               try:
                   im = Image.open(f)
@@ -238,10 +640,16 @@ jobs:
                   logo_f = f
           print('logo:', logo_f, 'fundo:', bg_f)
 
-          # --- LOGO 256x256 com fundo transparente ---
-          L = Image.open(logo_f).convert('RGB').resize((256, 256), Image.LANCZOS)
+          def to_raw(img, name):
+              arr = np.array(img.convert('RGBA'))
+              arr[:, :, 3] = (arr[:, :, 3].astype(np.uint16) * 128 // 255).astype(np.uint8)
+              open(name, 'wb').write(arr.tobytes())
+
+          # --- LOGO: processa em 512 (alta qualidade) e reduz com Lanczos ---
+          N = 512
+          L = Image.open(logo_f).convert('RGB').resize((N, N), Image.LANCZOS)
           a = np.array(L).astype(int)
-          bgc = a[2:8, 2:8].reshape(-1, 3).mean(axis=0)
+          bgc = a[4:16, 4:16].reshape(-1, 3).mean(axis=0)
           dist = np.sqrt(((a - bgc) ** 2).sum(axis=2))
           cand = dist < 26
           mask = np.zeros(cand.shape, bool)
@@ -261,26 +669,30 @@ jobs:
                   ny, nx = y + dy, x + dx
                   if 0 <= ny < H and 0 <= nx < W and cand[ny, nx] and not mask[ny, nx]:
                       mask[ny, nx] = True; q.append((ny, nx))
-          alpha = Image.fromarray(np.where(mask, 0, 255).astype(np.uint8)).filter(ImageFilter.GaussianBlur(0.7))
+          alpha = Image.fromarray(np.where(mask, 0, 255).astype(np.uint8)).filter(ImageFilter.GaussianBlur(1.1))
           alpha = np.array(alpha).astype(float) / 255.0
           alpha = np.clip((alpha - 0.15) / 0.7, 0, 1)
-          rgba = np.zeros((256, 256, 4), np.uint8)
-          rgba[:, :, :3] = a.astype(np.uint8)
-          rgba[:, :, 3] = (alpha * 128).astype(np.uint8)
-          open('logo.raw', 'wb').write(rgba.tobytes())
-          Image.fromarray(np.dstack([a.astype(np.uint8), (alpha * 255).astype(np.uint8)]), 'RGBA').save('logo_preview.png')
+          rgba = np.dstack([a.astype(np.uint8), (alpha * 255).astype(np.uint8)])
+          big = Image.fromarray(rgba, 'RGBA')
+          big.resize((256, 256), Image.LANCZOS).save('logo_preview.png')
+          to_raw(big.resize((256, 256), Image.LANCZOS), 'logo.raw')
+          to_raw(big.resize((120, 120), Image.LANCZOS), 'logos.raw')
 
           # --- FUNDO do menu (normalizado para 1344x756) ---
           B = Image.open(bg_f).convert('RGB').resize((1344, 756), Image.LANCZOS)
           b = np.array(B).astype(float)
 
-          # 1) apagar a logo que ja vem desenhada (interpola da esquerda para a direita)
-          x0, x1, y0, y1 = 44, 306, 4, 266
-          left = b[y0:y1, x0 - 6:x0 - 2].mean(axis=1)
-          right = b[y0:y1, x1 + 2:x1 + 6].mean(axis=1)
-          t = np.linspace(0, 1, x1 - x0)[None, :, None]
-          fill = left[:, None, :] * (1 - t) + right[:, None, :] * t
-          b[y0:y1, x0:x1] = fill
+          # 1) apagar a logo desenhada: preenche por difusao (usa as 4 bordas) + grao
+          def fill(b, x0, x1, y0, y1, it=700):
+              P = b[y0 - 1:y1 + 1, x0 - 1:x1 + 1].copy()
+              h, w = y1 - y0, x1 - x0
+              t = np.linspace(0, 1, w)[None, :, None]
+              P[1:-1, 1:-1] = P[1:-1, 0:1] * (1 - t) + P[1:-1, -1:] * t
+              for _ in range(it):
+                  P[1:-1, 1:-1] = (P[:-2, 1:-1] + P[2:, 1:-1] + P[1:-1, :-2] + P[1:-1, 2:]) / 4
+              P[1:-1, 1:-1] += np.random.normal(0, 1.5, (h, w, 1))
+              b[y0:y1, x0:x1] = P[1:-1, 1:-1]
+          fill(b, 56, 296, 16, 258)
 
           # 2) tirar o destaque verde de "HISTORIA" (todas as linhas ficam iguais)
           for x in range(78, 90):
@@ -292,15 +704,53 @@ jobs:
           b[268:314, 90:380] = row
 
           bg = Image.fromarray(np.clip(b, 0, 255).astype(np.uint8)).resize((640, 360), Image.LANCZOS)
+          bg = bg.filter(ImageFilter.UnsharpMask(radius=0.8, percent=50, threshold=2))
+          arr = np.array(bg).astype(float)
+          # bordas pretas (vinheta)
+          yy = np.arange(360)[:, None]; xx = np.arange(640)[None, :]
+          fy = np.clip(np.minimum(yy, 359 - yy) / 22.0, 0, 1); fy = fy * fy * (3 - 2 * fy)
+          fx = np.clip(np.minimum(xx, 639 - xx) / 10.0, 0, 1); fx = fx * fx * (3 - 2 * fx)
+          arr = arr * (fy * fx)[:, :, None]
+          bg = Image.fromarray(np.clip(arr, 0, 255).astype(np.uint8))
           bg.save('bg_preview.png')
-          arr = np.array(bg)
-          raw = np.dstack([arr, np.full(arr.shape[:2], 128, np.uint8)])
-          open('bg.raw', 'wb').write(raw.tobytes())
-          print('ok', len(open('logo.raw','rb').read()), len(open('bg.raw','rb').read()))
+          to_raw(bg, 'bg.raw')
+
+          # --- FONTE (atlas) ---
+          fp = None
+          for pat in ['/usr/share/fonts/**/DejaVuSansCondensed-Bold.ttf', '/usr/share/fonts/**/DejaVuSans-Bold.ttf', '/usr/share/fonts/**/*.ttf']:
+              g = glob.glob(pat, recursive=True)
+              if g:
+                  fp = g[0]; break
+          print('fonte:', fp)
+          font = ImageFont.truetype(fp, 16)
+          chars = [chr(c) for c in range(32, 127)] + list('ÁÀÂÃÉÊÍÓÔÕÚÇáàâãéêíóôõúçº·—…')
+          CW, CH, COLS = 16, 24, 16
+          rows = (len(chars) + COLS - 1) // COLS
+          TW, TH = CW * COLS, CH * rows
+          atlas = Image.new('L', (TW, TH), 0)
+          cps, adv = [], []
+          for i, ch in enumerate(chars):
+              tmp = Image.new('L', (CW, CH), 0)
+              ImageDraw.Draw(tmp).text((1, 18), ch, font=font, fill=255, anchor='ls')
+              atlas.paste(tmp, ((i % COLS) * CW, (i // COLS) * CH))
+              cps.append(ord(ch))
+              adv.append(min(CW - 1, max(3, int(round(font.getlength(ch))) + 1)))
+          fa = np.array(atlas).astype(np.uint16)
+          fr = np.zeros((TH, TW, 4), np.uint8)
+          fr[:, :, :3] = 255
+          fr[:, :, 3] = (fa * 128 // 255).astype(np.uint8)
+          open('font.raw', 'wb').write(fr.tobytes())
+          with open('src/font_info.h', 'w') as f:
+              f.write('#define FONT_N %d\n#define FONT_CW %d\n#define FONT_CH %d\n#define FONT_COLS %d\n#define FONT_TW %d\n#define FONT_TH %d\n' % (len(chars), CW, CH, COLS, TW, TH))
+              f.write('static const unsigned short font_cp[FONT_N]={%s};\n' % ','.join(map(str, cps)))
+              f.write('static const unsigned char font_adv[FONT_N]={%s};\n' % ','.join(map(str, adv)))
+          print('ok')
           EOF
           python3 prep.py
           $PS2SDK/bin/bin2c logo.raw src/logo.c logo_raw
+          $PS2SDK/bin/bin2c logos.raw src/logos.c logos_raw
           $PS2SDK/bin/bin2c bg.raw src/bg.c bg_raw
+          $PS2SDK/bin/bin2c font.raw src/font.c font_raw
 
       - name: Compilar
         run: make
