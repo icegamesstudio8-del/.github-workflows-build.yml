@@ -343,19 +343,19 @@ jobs:
               blend_normal(gs);
 
               float cy = 360.0f - cpos;
-              float ls = 150.0f;
+              float ls = 120.0f;
 
               /* logo "I" (cortada nas bordas) */
               float y0 = cy < 0.0f ? 0.0f : cy, y1 = cy + ls > 356.0f ? 356.0f : cy + ls;
               if (y1 > y0) {
-                  float v0 = (y0 - cy) / ls * 256.0f, v1 = (y1 - cy) / ls * 256.0f;
+                  float v0 = (y0 - cy) / ls * 120.0f, v1 = (y1 - cy) / ls * 120.0f;
                   gsKit_prim_sprite_texture(gs, logo, X(320.0f - ls / 2.0f), Y(y0), 0.0f, v0,
-                      X(320.0f + ls / 2.0f), Y(y1), 256.0f, v1, 3, rgba(128, 128, 128, 1.0f));
+                      X(320.0f + ls / 2.0f), Y(y1), 120.0f, v1, 3, rgba(128, 128, 128, 1.0f));
               }
 
               if (CREDIDX >= 0) {
                   /* bloco "Dos mesmos criadores / Ice Games / titulo" recortado da SUA imagem */
-                  float hw = 209.5f, hh = 101.4f, ht = cy + 158.0f;
+                  float hw = 209.5f, hh = 101.4f, ht = cy + 140.0f;
                   float hy0 = ht < 0.0f ? 0.0f : ht, hy1 = ht + hh > 356.0f ? 356.0f : ht + hh;
                   if (hy1 > hy0) {
                       float hv0 = (hy0 - ht) / hh * HEADH, hv1 = (hy1 - ht) / hh * HEADH;
@@ -486,7 +486,15 @@ jobs:
               load_tex(gs, &texBg, bg_raw, 640, 360);
               load_tex(gs, &texFont, font_raw, FONT_TW, FONT_TH);
               #if CREDIDX >= 0
-              load_tex(gs, &texHead, head_raw, HEADW, HEADH);
+              memset(&texHead, 0, sizeof(GSTEXTURE));
+              texHead.Width = HEADW;
+              texHead.Height = HEADH;
+              texHead.PSM = GS_PSM_CT32;
+              texHead.Filter = GS_FILTER_LINEAR;
+              texHead.Mem = (u32 *)memalign(128, HEADW * HEADH * 4);
+              memcpy(texHead.Mem, head_raw, HEADW * HEADH * 4);
+              FlushCache(0);
+              texHead.Vram = texLogo.Vram; /* mesma VRAM do logo grande (so usado na abertura) */
               #endif
 
               curImg = 0;
@@ -518,7 +526,12 @@ jobs:
                           if (pressed & PAD_CROSS) {
                               flash = 1.0f;
                               if (sel == 2) scr = S_CFG;
-                              else if (sel == 3) { scr = S_CRED; cpos = 0.0f; }
+                              else if (sel == 3) {
+                                  scr = S_CRED; cpos = 0.0f;
+                                  #if CREDIDX >= 0
+                                  gsKit_texture_upload(gs, &texHead);
+                                  #endif
+                              }
                               else { scr = S_INFO; info = sel; }
                           }
                       }
@@ -546,7 +559,7 @@ jobs:
 
                   if (scr == S_CFG) draw_cfg(gs, tab);
                   else if (scr == S_INFO) draw_info(gs, info);
-                  else if (scr == S_CRED) draw_cred(gs, &texLogo, cpos, cpos > CRED_END);
+                  else if (scr == S_CRED) draw_cred(gs, &texSm, cpos, cpos > CRED_END);
                   else {
                       float sx = W / MW, sy = H / MH;
                       float s = sx < sy ? sx : sy;
