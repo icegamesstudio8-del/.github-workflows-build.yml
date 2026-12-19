@@ -20,12 +20,14 @@ jobs:
           cat > Makefile <<'EOF'
           EE_BIN = danilo.elf
           EE_OBJS = src/main.o src/logo.o
-          EE_LIBS = -lgskit -ldmakit -lc -lkernel
+          EE_LIBS = -L$(PS2DEV)/gsKit/lib -lgskit -ldmakit -lpacket -lc -lkernel
 
           all: $(EE_BIN)
 
           include $(PS2SDK)/samples/Makefile.pref
           include $(PS2SDK)/samples/Makefile.eeglobal
+
+          EE_INCS += -I$(PS2DEV)/gsKit/include
           EOF
           cat > src/main.c <<'EOF'
           #include <kernel.h>
